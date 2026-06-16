@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>小只因做菜统计</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐤</text></svg>">
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <!-- 登录弹窗 -->
+    <div id="loginModal" class="login-modal-overlay" style="display:none">
+        <div class="login-modal">
+            <div class="login-modal-header">
+                <span>🔐 用户登录</span>
+                <span class="login-modal-close" onclick="hideLoginModal()">&times;</span>
+            </div>
+            <form onsubmit="doLoginModal(event)" style="padding:24px">
+                <input type="text" id="loginModalUsername" placeholder="用户名" autocomplete="username">
+                <input type="password" id="loginModalPassword" placeholder="密码" autocomplete="current-password">
+                <button type="submit" class="btn btn-primary login-btn">登 录</button>
+                <p id="loginModalError" class="login-error"></p>
+            </form>
+        </div>
+    </div>
+
+    <!-- 主应用 -->
+    <div id="mainApp" class="app">
+        <!-- 手机端顶栏 -->
+        <div class="mobile-topbar">
+            <button class="hamburger" onclick="toggleSidebar()">☰</button>
+            <span class="mobile-title">🍳 做菜库存统计</span>
+            <button id="mobileLoginBtn" class="btn btn-sm btn-primary" onclick="showLoginModal()" style="display:none">登录</button>
+        </div>
+
+        <!-- 侧边栏遮罩 -->
+        <div id="sidebarOverlay" class="sidebar-overlay" onclick="toggleSidebar()"></div>
+
+        <!-- 侧边栏 -->
+        <aside id="sidebar" class="sidebar">
+            <div class="logo">
+                <h1>🐤 小只因做菜统计</h1>
+            </div>
+
+            <!-- 登录入口（未登录时显示） -->
+            <div id="sidebarLoginBtn" class="section" style="display:none">
+                <button onclick="showLoginModal()" class="btn btn-primary" style="width:100%">🔐 登录</button>
+            </div>
+
+            <!-- 当前账号显示 -->
+            <div class="section">
+                <h3>当前账号</h3>
+                <div id="currentAccountName" class="current-account">未选择</div>
+            </div>
+
+            <!-- 导航菜单 -->
+            <nav class="nav-menu">
+                <a href="#home" onclick="showPanel('home')" class="nav-item active" data-panel="home">
+                    🏠 首页
+                </a>
+                <a href="#dashboard" onclick="showPanel('dashboard')" class="nav-item" data-panel="dashboard">
+                    📊 数据概览
+                </a>
+                <a href="#dish-stock" onclick="showPanel('dish-stock')" class="nav-item" data-panel="dish-stock">
+                    📦 菜品库存
+                </a>
+                <a href="#order-stats" onclick="showPanel('order-stats')" class="nav-item" data-panel="order-stats">
+                    🛒 订单统计
+                </a>
+                <div class="nav-group nav-auth" id="navAdmin">
+                    <div class="nav-group-title" onclick="toggleNavGroup('navAdmin')">
+                        <span>⚙️ 后台管理</span>
+                        <span class="nav-arrow">›</span>
+                    </div>
+                    <div class="nav-group-items">
+                        <a href="#accounts" onclick="showPanel('accounts')" class="nav-item nav-sub" data-panel="accounts">
+                            👤 账号管理
+                        </a>
+                        <a href="#inventory" onclick="showPanel('inventory')" class="nav-item nav-sub" data-panel="inventory">
+                            📦 库存管理
+                        </a>
+                        <a href="#import" onclick="showPanel('import')" class="nav-item nav-sub" data-panel="import">
+                            📄 文本导入
+                        </a>
+                        <a href="#manage" onclick="showPanel('manage')" class="nav-item nav-sub" data-panel="manage">
+                            🧩 菜品管理
+                        </a>
+                        <a href="#logs" onclick="showPanel('logs')" class="nav-item nav-sub" data-panel="logs">
+                            📋 操作日志
+                        </a>
+                        <a href="#orders" onclick="showPanel('orders')" class="nav-item nav-sub" data-panel="orders">
+                            📝 订单管理
+                        </a>
+                    </div>
+                </div>
+            </nav>
+
+            <!-- 用户信息 -->
+            <div class="sidebar-footer">
+                <div id="userInfo" class="user-info"></div>
+                <button onclick="doLogout()" class="btn btn-sm btn-secondary" style="width:100%;margin-top:8px">退出登录</button>
+            </div>
+        </aside>
+
+        <!-- 主内容区 -->
+        <main class="main-content">
+            <!-- 首页 -->
+            <div id="panel-home" class="panel active">
+                <div class="home-page">
+                    <div class="home-banner">
+                        <h1 class="home-banner-title">做菜接单服务</h1>
+                        <p class="home-banner-sub">长期接单，不接急单，下单排队，优先做R的单子！</p>
+                    </div>
+
+                    <div class="home-section">
+                        <h2 class="home-section-title">
+                            <span class="home-section-icon">🪙</span> 金币服务
+                            <span class="home-badge">自备食材 · 交易限制不接</span>
+                        </h2>
+                        <div class="home-price-card">
+                            <div class="home-price-main">
+                                <span class="home-price-value" style="color:var(--neon-yellow);text-shadow:0 0 10px rgba(255,238,0,0.3)">18R / 1E</span>
+                            </div>
+                            <div class="home-price-detail">
+                                <span class="home-price-tag" style="font-size:14px;color:var(--text-light)">50一格以上</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="home-section">
+                        <h2 class="home-section-title">
+                            <span class="home-section-icon">💵</span> 做菜（现做排单 · R付）
+                        </h2>
+                        <div class="home-price-grid">
+                            <div class="home-price-card">
+                                <div class="home-price-rate">1R = 9W</div>
+                                <div class="home-price-items">
+                                    <span class="home-item">蛋包</span>
+                                    <span class="home-item">三明治</span>
+                                    <span class="home-item">南瓜汤</span>
+                                    <span class="home-item">春卷</span>
+                                    <span class="home-item">麻婆豆腐</span>
+                                </div>
+                            </div>
+                            <div class="home-price-card">
+                                <div class="home-price-rate">1R = 8W</div>
+                                <div class="home-price-items">
+                                    <span class="home-item">味噌</span>
+                                    <span class="home-item">菠萝包</span>
+                                    <span class="home-item">炒饭</span>
+                                    <span class="home-item">天妇罗</span>
+                                </div>
+                            </div>
+                            <div class="home-price-card">
+                                <div class="home-price-rate">1R = 10W</div>
+                                <div class="home-price-items">
+                                    <span class="home-item home-item-special">订单菜</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="home-section">
+                        <h2 class="home-section-title">
+                            <span class="home-section-icon">🪙</span> 做菜（现做排单 · 金币付）
+                        </h2>
+                        <div class="home-price-grid">
+                            <div class="home-price-card">
+                                <div class="home-price-rate">1 + 60</div>
+                                <div class="home-price-items">
+                                    <span class="home-item">蛋包</span>
+                                    <span class="home-item">三明治</span>
+                                    <span class="home-item">南瓜汤</span>
+                                    <span class="home-item">春卷</span>
+                                    <span class="home-item">麻婆豆腐</span>
+                                </div>
+                            </div>
+                            <div class="home-price-card">
+                                <div class="home-price-rate">1 + 65</div>
+                                <div class="home-price-items">
+                                    <span class="home-item">菠萝包</span>
+                                </div>
+                            </div>
+                            <div class="home-price-card">
+                                <div class="home-price-rate">1 + 70</div>
+                                <div class="home-price-items">
+                                    <span class="home-item">味噌</span>
+                                    <span class="home-item">炒饭</span>
+                                    <span class="home-item">天妇罗</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="home-section">
+                        <h2 class="home-section-title">
+                            <span class="home-section-icon">🎁</span> 优惠活动
+                        </h2>
+                        <div class="home-promo-card">
+                            <div class="home-promo-icon">🛒</div>
+                            <div class="home-promo-text">买菜 <strong>100万以上</strong> 可以免费帮拿</div>
+                        </div>
+                    </div>
+
+                    <div class="home-notice">
+                        <p>⚠️ 家族菜和誓约菜暂时不接</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 数据概览 -->
+            <div id="panel-dashboard" class="panel">
+                <h2>数据概览</h2>
+                <div id="dashboardSummary" class="stats-detail"></div>
+                <h3 style="margin:20px 0 15px">各账号菜品库存</h3>
+                <div id="allAccountsStats" class="stats-grid"></div>
+            </div>
+
+            <!-- 菜品库存 -->
+            <div id="panel-dish-stock" class="panel">
+                <h2>菜品库存</h2>
+                <div class="toolbar">
+                    <span style="font-size:14px">账号筛选：</span>
+                    <select id="dishStockAccountFilter" onchange="loadDishStockData()" style="padding:8px 12px;border:1px solid var(--border);border-radius:6px;font-size:14px;min-width:150px">
+                        <option value="">全部账号</option>
+                    </select>
+                    <input type="text" id="dishStockSearch" placeholder="🔍 搜索菜品名称..." oninput="filterDishStock()" style="width:220px">
+                </div>
+                <div id="dishStockContent"></div>
+            </div>
+
+            <!-- 账号管理 -->
+            <div id="panel-accounts" class="panel">
+                <h2>账号管理</h2>
+                <div class="import-section">
+                    <div class="toolbar">
+                        <input type="text" id="newAccountName" placeholder="输入账号名称" style="flex:1">
+                        <button onclick="addAccount()" class="btn btn-primary">添加账号</button>
+                    </div>
+                </div>
+                <div id="accountList" class="table-container" style="margin-top:20px"></div>
+            </div>
+
+            <!-- 库存管理 -->
+            <div id="panel-inventory" class="panel">
+                <h2>库存管理</h2>
+                <div class="toolbar">
+                    <span style="font-size:14px">当前账号：</span>
+                    <select id="inventoryAccountSelect" onchange="switchInventoryAccount(this.value)" style="padding:8px 12px;border:1px solid var(--border);border-radius:6px;font-size:14px;min-width:150px;background:var(--bg2);color:var(--text)">
+                        <option value="">-- 请选择账号 --</option>
+                    </select>
+                    <input type="text" id="dishNameInput" placeholder="菜品名称">
+                    <input type="number" id="dishQtyInput" placeholder="数量" min="0">
+                    <button onclick="addDish()" class="btn btn-primary">添加/更新</button>
+                    <input type="text" id="dishSearch" placeholder="🔍 搜索菜品..." oninput="filterDishes()">
+                </div>
+                <div id="dishTable" class="table-container"></div>
+            </div>
+
+            <!-- 文本导入 -->
+            <div id="panel-import" class="panel">
+                <h2>文本导入</h2>
+                <p class="hint">从游戏中复制仓库/背包的文本内容，粘贴到下方，系统会自动识别菜品名称和数量</p>
+
+                <div class="import-section">
+                    <div class="toolbar">
+                        <span style="font-size:14px">导入目标账号：</span>
+                        <select id="importAccountSelect" style="padding:8px 12px;border:1px solid var(--border);border-radius:6px;font-size:14px;min-width:150px">
+                            <option value="">-- 请选择账号 --</option>
+                        </select>
+                    </div>
+
+                    <textarea id="importText" rows="12" placeholder="粘贴游戏内的菜品列表文本，每行一个菜品，例如：&#10;&#10;红烧肉 x50&#10;宫保鸡丁 120&#10;麻婆豆腐：80&#10;糖醋排骨 30个"></textarea>
+
+                    <div class="toolbar" style="margin-top:10px">
+                        <button onclick="parseImportText()" class="btn btn-primary">🔍 解析文本</button>
+                        <button onclick="clearImport()" class="btn btn-secondary">清空</button>
+                    </div>
+                </div>
+
+                <div id="importResults" style="display:none;margin-top:20px">
+                    <h3>解析结果</h3>
+                    <p class="hint" id="importSummary"></p>
+                    <div class="table-container">
+                        <table>
+                            <thead>
+                                <tr><th>菜品名称</th><th>数量</th><th>操作</th></tr>
+                            </thead>
+                            <tbody id="importResultsList"></tbody>
+                        </table>
+                    </div>
+                    <div class="toolbar" style="margin-top:15px">
+                        <button onclick="confirmImport()" class="btn btn-primary">✅ 确认导入到账号</button>
+                        <button onclick="clearImportResults()" class="btn btn-secondary">取消</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 菜品管理 -->
+            <div id="panel-manage" class="panel">
+                <h2>菜品管理</h2>
+                <p class="hint">拖动行或点击「置顶」按钮调整菜品排序，排序会影响菜品库存页面的显示顺序</p>
+                <div class="toolbar">
+                    <button onclick="saveDishOrder()" class="btn btn-primary">💾 保存排序</button>
+                    <button onclick="loadDishManage()" class="btn btn-secondary">🔄 刷新</button>
+                </div>
+                <div id="dishManageTable" class="table-container"></div>
+            </div>
+
+            <!-- 操作日志 -->
+            <div id="panel-logs" class="panel">
+                <h2>操作日志</h2>
+                <div class="toolbar">
+                    <span style="font-size:14px">账号：</span>
+                    <select id="logAccountFilter" onchange="loadLogs()" style="padding:8px 12px;border:1px solid var(--border);border-radius:6px;font-size:14px;min-width:120px;background:var(--bg2);color:var(--text)">
+                        <option value="">全部账号</option>
+                    </select>
+                    <span style="font-size:14px">类型：</span>
+                    <select id="logTypeFilter" onchange="loadLogs()" style="padding:8px 12px;border:1px solid var(--border);border-radius:6px;font-size:14px;min-width:100px;background:var(--bg2);color:var(--text)">
+                        <option value="">全部类型</option>
+                        <option value="cooking">🍳 做菜</option>
+                        <option value="sold">💰 卖出</option>
+                        <option value="adjust">⚙️ 调整</option>
+                    </select>
+                    <div style="margin-left:auto;display:flex;gap:8px">
+                        <button onclick="selectAllLogs()" class="btn btn-sm btn-secondary">全选</button>
+                        <button onclick="undoSelectedLogs()" class="btn btn-sm btn-danger" id="undoBtn" disabled>撤销选中 (0)</button>
+                    </div>
+                </div>
+                <div id="logList" class="table-container"></div>
+            </div>
+
+            <!-- 订单管理 -->
+            <div id="panel-orders" class="panel">
+                <h2>订单管理</h2>
+                <div class="toolbar">
+                    <button onclick="showOrderForm()" class="btn btn-primary">+ 新建订单</button>
+                </div>
+
+                <!-- 新建/编辑订单表单 -->
+                <div id="orderForm" class="import-section" style="display:none;margin-bottom:20px">
+                    <h3 id="orderFormTitle" style="margin-bottom:16px">新建订单</h3>
+                    <input type="hidden" id="orderEditId">
+                    <div class="order-form-grid">
+                        <div>
+                            <label class="form-label">客户名称</label>
+                            <input type="text" id="orderCustomerName" placeholder="客户名称" style="width:100%">
+                        </div>
+                        <div>
+                            <label class="form-label">支付类型</label>
+                            <select id="orderPaymentType" style="width:100%;padding:10px;border:1px solid var(--border);border-radius:2px;background:var(--bg);color:var(--text)">
+                                <option value="gold">🪙 金币</option>
+                                <option value="cash">💵 现金</option>
+                            </select>
+                        </div>
+                        <div style="grid-column:1/-1">
+                            <label class="form-label">备注</label>
+                            <input type="text" id="orderNote" placeholder="备注（可选）" style="width:100%">
+                        </div>
+                    </div>
+
+                    <!-- 菜品子项 -->
+                    <div style="margin-top:16px">
+                        <label class="form-label">菜品列表</label>
+                        <div id="orderItemsList"></div>
+                        <button onclick="addOrderItemRow()" class="btn btn-sm btn-secondary" style="margin-top:8px">+ 添加菜品</button>
+                    </div>
+
+                    <div class="toolbar" style="margin-top:16px">
+                        <button onclick="saveOrder()" class="btn btn-primary">保存</button>
+                        <button onclick="hideOrderForm()" class="btn btn-secondary">取消</button>
+                    </div>
+                </div>
+
+                <div id="orderList"></div>
+            </div>
+
+            <!-- 订单统计 -->
+            <div id="panel-order-stats" class="panel">
+                <h2>订单统计</h2>
+                <div id="orderStatsContent"></div>
+            </div>
+        </main>
+    </div>
+
+    <div id="toast" class="toast"></div>
+
+    <script src="/static/js/app.js"></script>
+</body>
+</html>
