@@ -177,6 +177,7 @@ const PANEL_ROUTES = {
     'accounts': 'accounts',
     'inventory': 'inventory',
     'import': 'import',
+    'image-import': 'image-import',
     'manage': 'manage',
     'logs': 'logs',
     'orders': 'orders',
@@ -240,7 +241,7 @@ function updateMenuVisibility() {
 }
 
 // 需要登录才能访问的面板
-const PROTECTED_PANELS = ['accounts', 'inventory', 'import', 'manage', 'logs', 'orders'];
+const PROTECTED_PANELS = ['accounts', 'inventory', 'import', 'image-import', 'manage', 'logs', 'orders'];
 
 function toggleNavGroup(id) {
     document.getElementById(id).classList.toggle('open');
@@ -279,6 +280,7 @@ function showPanel(name) {
         if (currentAccountId) loadDishes();
     }
     if (name === 'import') updateImportAccountSelect();
+    if (name === 'image-import') updateImageImportAccountSelect();
     if (name === 'manage') loadDishManage();
     if (name === 'logs') loadLogs();
     if (name === 'orders') loadOrders();
@@ -551,7 +553,7 @@ function buildDishRow(d) {
     return `
         <tr>
             <td>${d.name}</td>
-            <td><strong>${fmtDishQty(d.quantity)}</strong></td>
+            <td title="精确数量: ${d.quantity}"><strong>${fmtDishQty(d.quantity)}</strong></td>
             <td>${d.updated_at}</td>
             <td>
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -706,7 +708,7 @@ async function confirmImport() {
 
     try {
         const result = await api(`/api/dishes/${accountId}/batch`, {
-            method: 'POST', body: {dishes: importDishes}
+            method: 'POST', body: {dishes: importDishes, source: 'adjust'}
         });
         let msg = `成功导入 ${result.total} 个菜品`;
         if (result.cooking_count > 0) {
@@ -728,6 +730,231 @@ function clearImport() {
 function clearImportResults() {
     importDishes = [];
     document.getElementById('importResults').style.display = 'none';
+}
+
+// ==================== 图片导入 ====================
+let imageImportDishes = [];
+let imageImportFiles = [];
+
+function updateImageImportAccountSelect() {
+    const select = document.getElementById('imageImportAccountSelect');
+    if (!select) return;
+    api('/api/accounts').then(data => {
+        const accounts = data.items || data;
+        select.innerHTML = '<option value="">-- 请选择账号 --</option>' +
+            accounts.map(a => `<option value="${a.id}">${a.name}</option>`).join('');
+        if (currentAccountId) select.value = currentAccountId;
+    });
+}
+
+function handleImageSelect(input) {
+    const files = Array.from(input.files);
+    if (files.length === 0) return;
+    imageImportFiles = files;
+    renderImagePreviews(files);
+}
+
+function renderImagePreviews(files) {
+    const container = document.getElementById('imagePreviewList');
+    const placeholder = document.getElementById('imageUploadPlaceholder');
+    container.innerHTML = '';
+    placeholder.style.display = 'none';
+    container.style.display = 'flex';
+
+    files.forEach((file, i) => {
+        const reader = new FileReader();
+        reader.onload = function(e) {
+            const item = document.createElement('div');
+            item.className = 'image-preview-item';
+            item.innerHTML = `
+                <img src="${e.target.result}" alt="${file.name}">
+                <button class="image-preview-remove" onclick="removeImageFile(${i})" title="移除">×</button>
+                <div class="image-preview-name">${file.name}</div>
+            `;
+            container.appendChild(item);
+        };
+        reader.readAsDataURL(file);
+    });
+}
+
+function removeImageFile(index) {
+    imageImportFiles.splice(index, 1);
+    if (imageImportFiles.length === 0) {
+        clearImageImport();
+    } else {
+        renderImagePreviews(imageImportFiles);
+    }
+}
+
+// 拖拽上传支持
+document.addEventListener('DOMContentLoaded', function() {
+    const zone = document.getElementById('imageUploadZone');
+    if (!zone) return;
+
+    zone.addEventListener('dragover', function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        zone.classList.add('dragover');
+    });
+
+    zone.addEventListener('dragleave', function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        zone.classList.remove('dragover');
+    });
+
+    zone.addEventListener('drop', function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        zone.classList.remove('dragover');
+
+        const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/'));
+        if (files.length > 0) {
+            imageImportFiles = files;
+            renderImagePreviews(files);
+
+            // 同步到 file input
+            const input = document.getElementById('imageFileInput');
+            const dt = new DataTransfer();
+            files.forEach(f => dt.items.add(f));
+            input.files = dt.files;
+        } else {
+            toast('请选择图片文件', 'error');
+        }
+    });
+});
+
+async function parseImageForOCR() {
+    if (imageImportFiles.length === 0) return toast('请先上传图片', 'error');
+
+    const cols = parseInt(document.getElementById('imageCols').value) || 5;
+    const rows = parseInt(document.getElementById('imageRows').value) || 2;
+    const accountId = document.getElementById('imageImportAccountSelect').value;
+    const total = imageImportFiles.length;
+
+    const btn = document.getElementById('imageParseBtn');
+    btn.disabled = true;
+
+    const allDishes = [];
+
+    try {
+        for (let i = 0; i < total; i++) {
+            btn.textContent = `⏳ 识别中 (${i + 1}/${total})...`;
+
+            const formData = new FormData();
+            formData.append('images', imageImportFiles[i]);
+            formData.append('cols', cols);
+            formData.append('rows', rows);
+            if (accountId) {
+                formData.append('account_id', accountId);
+            }
+
+            const resp = await fetch('/api/import/image', {
+                method: 'POST',
+                body: formData
+            });
+            const data = await resp.json();
+
+            if (!resp.ok) {
+                throw new Error(data.error || '识别失败');
+            }
+
+            if (data.dishes) {
+                allDishes.push(...data.dishes);
+            }
+        }
+
+        if (allDishes.length === 0) {
+            toast('未能从图片中识别出菜品，请调整参数后重试', 'error');
+            return;
+        }
+
+        // 去重：相同菜品只保留一个
+        const merged = {};
+        for (const d of allDishes) {
+            const name = d.name;
+            const qty = d.quantity || 0;
+            if (!(name in merged)) {
+                merged[name] = qty;
+            } else if (qty > 0 && merged[name] === 0) {
+                merged[name] = qty;
+            }
+        }
+
+        imageImportDishes = Object.entries(merged).map(([name, quantity]) => ({name, quantity}));
+        renderImageImportResults(imageImportDishes);
+        toast(`成功从 ${total} 张图片中识别出 ${imageImportDishes.length} 种菜品`);
+    } catch (e) {
+        toast('识别失败: ' + e.message, 'error');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = '🔍 开始识别';
+    }
+}
+
+function renderImageImportResults(dishes) {
+    const container = document.getElementById('imageImportResultsList');
+    const totalQty = dishes.reduce((sum, d) => sum + d.quantity, 0);
+    document.getElementById('imageImportSummary').textContent =
+        `共 ${dishes.length} 种菜品，合计 ${fmtDishQty(totalQty)}（可编辑后确认导入）`;
+
+    container.innerHTML = dishes.map((d, i) => `
+        <tr>
+            <td><input type="text" value="${d.name}" onchange="imageImportDishes[${i}].name=this.value"
+                   style="padding:6px 10px;border:1px solid var(--border);border-radius:4px;width:100%"></td>
+            <td><input type="number" value="${d.quantity}" min="0"
+                   onchange="imageImportDishes[${i}].quantity=parseInt(this.value)"
+                   style="padding:6px 10px;border:1px solid var(--border);border-radius:4px;width:100px"></td>
+            <td><button class="btn btn-sm btn-danger" onclick="removeImageImportItem(${i})">删除</button></td>
+        </tr>
+    `).join('');
+    document.getElementById('imageImportResults').style.display = 'block';
+}
+
+function removeImageImportItem(index) {
+    imageImportDishes.splice(index, 1);
+    if (imageImportDishes.length === 0) clearImageImportResults();
+    else renderImageImportResults(imageImportDishes);
+}
+
+async function confirmImageImport() {
+    const accountId = document.getElementById('imageImportAccountSelect').value;
+    if (!accountId) return toast('请选择导入的目标账号', 'error');
+    if (imageImportDishes.length === 0) return toast('没有可导入的菜品', 'error');
+
+    try {
+        const result = await api(`/api/dishes/${accountId}/batch`, {
+            method: 'POST', body: {dishes: imageImportDishes, source: 'cooked'}
+        });
+        let msg = `成功导入 ${result.total} 个菜品`;
+        if (result.cooking_count > 0) {
+            msg += `，其中 ${result.cooking_count} 个菜品已自动记录为做菜`;
+        }
+        toast(msg);
+        clearImageImport();
+        if (parseInt(accountId) === currentAccountId) loadDishes();
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+
+function clearImageImport() {
+    imageImportFiles = [];
+    const input = document.getElementById('imageFileInput');
+    if (input) input.value = '';
+    const container = document.getElementById('imagePreviewList');
+    const placeholder = document.getElementById('imageUploadPlaceholder');
+    if (container) {
+        container.style.display = 'none';
+        container.innerHTML = '';
+    }
+    if (placeholder) placeholder.style.display = '';
+    clearImageImportResults();
+}
+
+function clearImageImportResults() {
+    imageImportDishes = [];
+    document.getElementById('imageImportResults').style.display = 'none';
 }
 
 // ==================== 菜品管理 ====================
@@ -790,7 +1017,7 @@ function renderDishManage(dishes, append = false) {
                     <td style="text-align:center;cursor:grab;color:var(--text-light)">⠿</td>
                     <td>${startIndex + i + 1}</td>
                     <td><strong>${d.name}</strong></td>
-                    <td style="color:var(--neon-cyan)">${fmtDishQty(d.total_quantity)}</td>
+                    <td style="color:var(--neon-cyan)" title="精确数量: ${d.total_quantity}">${fmtDishQty(d.total_quantity)}</td>
                     <td>
                         <button class="btn btn-sm btn-primary" onclick="pinDish('${d.name}')">📌 置顶</button>
                     </td>
@@ -820,7 +1047,7 @@ function renderDishManage(dishes, append = false) {
                             <td style="text-align:center;cursor:grab;color:var(--text-light)">⠿</td>
                             <td>${i + 1}</td>
                             <td><strong>${d.name}</strong></td>
-                            <td style="color:var(--neon-cyan)">${fmtDishQty(d.total_quantity)}</td>
+                            <td style="color:var(--neon-cyan)" title="精确数量: ${d.total_quantity}">${fmtDishQty(d.total_quantity)}</td>
                             <td>
                                 <button class="btn btn-sm btn-primary" onclick="pinDish('${d.name}')">📌 置顶</button>
                             </td>
@@ -992,12 +1219,31 @@ function renderLogs(logs, append = false) {
         return;
     }
 
+    // 按精确时间分组（created_at 精确到秒）
+    const groups = {};
+    const groupOrder = [];
+    for (const r of logs) {
+        const t = r.created_at || '未知时间';
+        if (!groups[t]) {
+            groups[t] = [];
+            groupOrder.push(t);
+        }
+        groups[t].push(r);
+    }
+
     if (append) {
         const tbody = container.querySelector('tbody');
         if (tbody) {
-            tbody.insertAdjacentHTML('beforeend', logs.map(r => buildLogRow(r)).join(''));
+            for (const time of groupOrder) {
+                tbody.insertAdjacentHTML('beforeend', buildLogGroup(time, groups[time]));
+            }
         }
     } else {
+        let rowsHtml = '';
+        for (const time of groupOrder) {
+            rowsHtml += buildLogGroup(time, groups[time]);
+        }
+
         container.innerHTML = `
             <table>
                 <thead>
@@ -1015,11 +1261,95 @@ function renderLogs(logs, append = false) {
                     </tr>
                 </thead>
                 <tbody>
-                    ${logs.map(r => buildLogRow(r)).join('')}
+                    ${rowsHtml}
                 </tbody>
             </table>
         `;
     }
+}
+
+function buildLogGroup(time, logs) {
+    const safeTime = time.replace(/'/g, "\\'");
+    const accounts = [...new Set(logs.map(r => r.account_name))];
+    const accountText = accounts.join('、');
+    return `
+        <tr class="log-group-header collapsed" data-group-time="${safeTime}">
+            <td style="text-align:center">
+                <input type="checkbox" onchange="toggleLogGroup('${safeTime}', this.checked)"
+                    style="cursor:pointer;width:16px;height:16px">
+            </td>
+            <td colspan="6" style="font-weight:600;color:var(--neon-cyan);cursor:pointer;user-select:none"
+                onclick="toggleLogExpand('${safeTime}')">
+                <span class="log-group-arrow">▶</span>
+                ${time}（${accountText} · ${logs.length} 条）
+            </td>
+        </tr>
+        ${logs.map(r => buildLogRow(r, true)).join('')}
+    `;
+}
+
+function toggleLogExpand(time) {
+    const header = document.querySelector(`.log-group-header[data-group-time="${time}"]`);
+    if (!header) return;
+
+    const isCollapsed = header.classList.contains('collapsed');
+    const arrow = header.querySelector('.log-group-arrow');
+
+    // 切换展开/收缩
+    let sibling = header.nextElementSibling;
+    while (sibling && !sibling.classList.contains('log-group-header')) {
+        sibling.style.display = isCollapsed ? '' : 'none';
+        sibling = sibling.nextElementSibling;
+    }
+
+    header.classList.toggle('collapsed');
+    if (arrow) arrow.textContent = isCollapsed ? '▼' : '▶';
+}
+
+function toggleLogGroup(time, checked) {
+    const header = document.querySelector(`.log-group-header[data-group-time="${time}"]`);
+    if (!header) return;
+
+    header.querySelector('input[type=checkbox]').checked = checked;
+
+    let sibling = header.nextElementSibling;
+    while (sibling && !sibling.classList.contains('log-group-header')) {
+        const cb = sibling.querySelector('input[type=checkbox]');
+        if (cb) {
+            cb.checked = checked;
+            const key = cb.getAttribute('onchange')?.match(/'([^']+)'/)?.[1];
+            if (key) {
+                if (checked) selectedLogs.add(key);
+                else selectedLogs.delete(key);
+            }
+        }
+        sibling = sibling.nextElementSibling;
+    }
+    updateUndoButton();
+}
+
+function buildLogRow(log, hidden = false) {
+    const key = getLogKey(log);
+    const isSelected = selectedLogs.has(key);
+    const qtyColor = log.quantity > 0 ? 'var(--neon-green)' : log.quantity < 0 ? 'var(--neon-pink)' : 'var(--text)';
+
+    return `
+        <tr ${hidden ? 'style="display:none"' : ''}>
+            <td style="width:40px;text-align:center">
+                <input type="checkbox" ${isSelected ? 'checked' : ''}
+                    onchange="toggleLogSelection('${key}', this.checked)"
+                    style="cursor:pointer;width:16px;height:16px">
+            </td>
+            <td style="white-space:nowrap">${log.created_at}</td>
+            <td>${log.account_name}</td>
+            <td>${log.type_label}</td>
+            <td>${log.dish_name}</td>
+            <td style="color:${qtyColor};font-weight:600">${log.quantity_display}</td>
+            <td>
+                <button class="btn btn-sm btn-danger" onclick="undoSingleLog('${log.type}', ${log.id})">撤销</button>
+            </td>
+        </tr>
+    `;
 }
 
 function toggleLogSelection(key, checked) {
@@ -1031,26 +1361,34 @@ function toggleLogSelection(key, checked) {
     updateUndoButton();
 }
 
-function toggleSelectAll(checked) {
-    const checkboxes = document.querySelectorAll('#logList tbody input[type="checkbox"]');
-    checkboxes.forEach(cb => {
-        cb.checked = checked;
-        const row = cb.closest('tr');
-        const key = cb.getAttribute('onchange').match(/'([^']+)'/)?.[1];
-        if (key) {
-            if (checked) selectedLogs.add(key);
-            else selectedLogs.delete(key);
-        }
-    });
-    updateUndoButton();
-}
-
 function selectAllLogs() {
     const selectAllCheckbox = document.getElementById('selectAllCheckbox');
     if (selectAllCheckbox) {
         selectAllCheckbox.checked = !selectAllCheckbox.checked;
         toggleSelectAll(selectAllCheckbox.checked);
     }
+}
+
+// toggleSelectAll 需要处理收缩状态的行
+function toggleSelectAll(checked) {
+    const checkboxes = document.querySelectorAll('#logList tbody input[type="checkbox"]');
+    checkboxes.forEach(cb => {
+        // 跳过分组头的 checkbox（通过 onchange 区分）
+        const onchange = cb.getAttribute('onchange') || '';
+        if (onchange.includes('toggleLogGroup')) return;
+
+        cb.checked = checked;
+        const key = onchange.match(/'([^']+)'/)?.[1];
+        if (key) {
+            if (checked) selectedLogs.add(key);
+            else selectedLogs.delete(key);
+        }
+    });
+    // 同步所有分组头 checkbox
+    document.querySelectorAll('.log-group-header input[type="checkbox"]').forEach(cb => {
+        cb.checked = checked;
+    });
+    updateUndoButton();
 }
 
 function updateUndoButton() {
@@ -1157,8 +1495,8 @@ function filterDishStock() {
 /** 格式化统计单元格：做菜xx万 / 卖出xx万 */
 function fmtStatCell(cooked, sold) {
     const parts = [];
-    if (cooked > 0) parts.push(`<span style="color:var(--neon-pink)">做${fmtDishQty(cooked)}</span>`);
-    if (sold > 0) parts.push(`<span style="color:var(--neon-green)">卖${fmtDishQty(sold)}</span>`);
+    if (cooked > 0) parts.push(`<span style="color:var(--neon-pink)" title="精确数量: ${cooked}">做${fmtDishQty(cooked)}</span>`);
+    if (sold > 0) parts.push(`<span style="color:var(--neon-green)" title="精确数量: ${sold}">卖${fmtDishQty(sold)}</span>`);
     return parts.join(' ') || '<span style="color:#444466">-</span>';
 }
 
@@ -1170,7 +1508,6 @@ function buildDishStockRow(d, i, isSingleAccount) {
     const detailCell = isSingleAccount ? '' : `
         <td>
             <div class="progress-cell" onclick="toggleAccountDetail(this, '${safeName}')">
-                <span style="font-size:12px;color:var(--text-light)">详情</span>
             </div>
         </td>`;
 
@@ -1178,7 +1515,7 @@ function buildDishStockRow(d, i, isSingleAccount) {
         <tr class="dish-stock-row">
             <td>${i + 1}</td>
             ${nameCell}
-            <td${qtyStyle}><strong>${fmtDishQty(qty)}</strong></td>
+            <td${qtyStyle} title="精确数量: ${qty}"><strong>${fmtDishQty(qty)}</strong></td>
             <td>${fmtStatCell(d.day_cooked, d.day_sold)}</td>
             <td>${fmtStatCell(d.week_cooked, d.week_sold)}</td>
             <td>${fmtStatCell(d.month_cooked, d.month_sold)}</td>
@@ -1230,10 +1567,10 @@ async function toggleAccountDetail(cell, dishName) {
                                 ${accounts.map(a => `
                                     <tr>
                                         <td><span class="account-tag">${a.account_name}</span></td>
-                                        <td><strong style="color:var(--neon-cyan)">${fmtDishQty(a.quantity)}</strong></td>
+                                        <td title="精确数量: ${a.quantity}"><strong style="color:var(--neon-cyan)">${fmtDishQty(a.quantity)}</strong></td>
                                         <td>${a.updated_at || '-'}</td>
-                                        <td>${a.day_cooked > 0 ? `<span style="color:var(--neon-pink)">+${fmtDishQty(a.day_cooked)}</span>` : '<span style="color:#444466">-</span>'}</td>
-                                        <td>${a.day_sold > 0 ? `<span style="color:var(--neon-green)">-${fmtDishQty(a.day_sold)}</span>` : '<span style="color:#444466">-</span>'}</td>
+                                        <td>${a.day_cooked > 0 ? `<span style="color:var(--neon-pink)" title="精确数量: ${a.day_cooked}">+${fmtDishQty(a.day_cooked)}</span>` : '<span style="color:#444466">-</span>'}</td>
+                                        <td>${a.day_sold > 0 ? `<span style="color:var(--neon-green)" title="精确数量: ${a.day_sold}">-${fmtDishQty(a.day_sold)}</span>` : '<span style="color:#444466">-</span>'}</td>
                                     </tr>
                                 `).join('')}
                             </tbody>
@@ -1272,7 +1609,7 @@ function renderDishStock(data, append = false) {
         <div class="stats-detail">
             <div class="detail-card">
                 <div class="label">菜品总量</div>
-                <div class="value" style="color:var(--neon-cyan)">${fmtDishQty(data.total_quantity)}</div>
+                <div class="value" style="color:var(--neon-cyan)" title="精确数量: ${data.total_quantity}">${fmtDishQty(data.total_quantity)}</div>
                 <div class="sub">${data.dish_count} 种菜品</div>
             </div>
             <div class="detail-card">
@@ -1343,7 +1680,7 @@ function renderDashboard(accounts, lastUpdated) {
     summaryEl.innerHTML = `
         <div class="detail-card">
             <div class="label">菜品总库存</div>
-            <div class="value" style="color:var(--neon-cyan)">${fmtDishQty(totalQty)}</div>
+            <div class="value" style="color:var(--neon-cyan)" title="精确数量: ${totalQty}">${fmtDishQty(totalQty)}</div>
             <div class="sub">${accounts.length} 个账号</div>
         </div>
         ${lastUpdated ? `<div class="detail-card">
@@ -1353,18 +1690,18 @@ function renderDashboard(accounts, lastUpdated) {
         </div>` : ''}
         <div class="detail-card">
             <div class="label">今日做菜 / 卖出</div>
-            <div class="value" style="color:var(--neon-pink)">${fmtDishQty(totalDailyCooked)}</div>
-            <div class="sub" style="color:var(--neon-green)">卖出 ${fmtDishQty(totalDailySold)}</div>
+            <div class="value" style="color:var(--neon-pink)" title="精确数量: ${totalDailyCooked}">${fmtDishQty(totalDailyCooked)}</div>
+            <div class="sub" style="color:var(--neon-green)" title="精确数量: ${totalDailySold}">卖出 ${fmtDishQty(totalDailySold)}</div>
         </div>
         <div class="detail-card">
             <div class="label">本周做菜 / 卖出</div>
-            <div class="value" style="color:var(--neon-pink)">${fmtDishQty(totalWeeklyCooked)}</div>
-            <div class="sub" style="color:var(--neon-green)">卖出 ${fmtDishQty(totalWeeklySold)}</div>
+            <div class="value" style="color:var(--neon-pink)" title="精确数量: ${totalWeeklyCooked}">${fmtDishQty(totalWeeklyCooked)}</div>
+            <div class="sub" style="color:var(--neon-green)" title="精确数量: ${totalWeeklySold}">卖出 ${fmtDishQty(totalWeeklySold)}</div>
         </div>
         <div class="detail-card">
             <div class="label">本月做菜 / 卖出</div>
-            <div class="value" style="color:var(--neon-pink)">${fmtDishQty(totalMonthlyCooked)}</div>
-            <div class="sub" style="color:var(--neon-green)">卖出 ${fmtDishQty(totalMonthlySold)}</div>
+            <div class="value" style="color:var(--neon-pink)" title="精确数量: ${totalMonthlyCooked}">${fmtDishQty(totalMonthlyCooked)}</div>
+            <div class="sub" style="color:var(--neon-green)" title="精确数量: ${totalMonthlySold}">卖出 ${fmtDishQty(totalMonthlySold)}</div>
         </div>
     `;
 
@@ -1375,7 +1712,7 @@ function renderDashboard(accounts, lastUpdated) {
             </h3>
             <div class="stat-row">
                 <span class="stat-label">菜品库存</span>
-                <span class="stat-value" style="color:var(--neon-cyan)">${fmtDishQty(a.total_quantity)}</span>
+                <span class="stat-value" style="color:var(--neon-cyan)" title="精确数量: ${a.total_quantity}">${fmtDishQty(a.total_quantity)}</span>
             </div>
             <div class="stat-row">
                 <span class="stat-label">菜品种类</span>
@@ -1383,7 +1720,163 @@ function renderDashboard(accounts, lastUpdated) {
             </div>
         </div>
     `).join('');
+
+    // 加载趋势图
+    loadTrendChart('daily');
 }
+
+// ==================== 趋势折线图 ====================
+let trendChart = null;
+let trendCurrentPeriod = 'daily';
+const trendSeriesVisible = { cooked: true, sold: true };
+
+async function loadTrendChart(period) {
+    trendCurrentPeriod = period;
+    // 更新按钮状态
+    document.querySelectorAll('.trend-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.period === period);
+    });
+    try {
+        const data = await api(`/api/stats/trend?period=${period}`);
+        renderTrendChart(data.data);
+    } catch (e) {
+        console.error('加载趋势数据失败:', e);
+    }
+}
+
+function renderTrendChart(data) {
+    const canvas = document.getElementById('trendChart');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+
+    if (trendChart) {
+        trendChart.destroy();
+    }
+
+    const labels = data.map(d => d.label);
+    const cookedData = data.map(d => d.cooked);
+    const soldData = data.map(d => d.sold);
+
+    trendChart = new Chart(ctx, {
+        type: 'line',
+        data: {
+            labels: labels,
+            datasets: [
+                {
+                    label: '做菜',
+                    data: cookedData,
+                    borderColor: '#ff00aa',
+                    backgroundColor: 'rgba(255, 0, 170, 0.1)',
+                    borderWidth: 2,
+                    pointRadius: 3,
+                    pointBackgroundColor: '#ff00aa',
+                    pointBorderColor: '#ff00aa',
+                    pointHoverRadius: 6,
+                    tension: 0.3,
+                    fill: true,
+                    hidden: !trendSeriesVisible.cooked
+                },
+                {
+                    label: '卖出',
+                    data: soldData,
+                    borderColor: '#00ff88',
+                    backgroundColor: 'rgba(0, 255, 136, 0.1)',
+                    borderWidth: 2,
+                    pointRadius: 3,
+                    pointBackgroundColor: '#00ff88',
+                    pointBorderColor: '#00ff88',
+                    pointHoverRadius: 6,
+                    tension: 0.3,
+                    fill: true,
+                    hidden: !trendSeriesVisible.sold
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: {
+                mode: 'index',
+                intersect: false
+            },
+            plugins: {
+                legend: {
+                    display: false  // 使用自定义图例按钮
+                },
+                tooltip: {
+                    backgroundColor: 'rgba(10, 10, 26, 0.9)',
+                    titleColor: '#00f0ff',
+                    bodyColor: '#e0e0e0',
+                    borderColor: 'rgba(0, 240, 255, 0.3)',
+                    borderWidth: 1,
+                    padding: 12,
+                    displayColors: true,
+                    callbacks: {
+                        label: function(context) {
+                            const v = context.parsed.y;
+                            if (v >= 10000) {
+                                return `${context.dataset.label}: ${(v / 10000).toFixed(1)}万`;
+                            }
+                            return `${context.dataset.label}: ${v}`;
+                        }
+                    }
+                }
+            },
+            scales: {
+                x: {
+                    ticks: {
+                        color: '#8888aa',
+                        maxRotation: 45,
+                        font: { size: 11 }
+                    },
+                    grid: {
+                        color: 'rgba(255, 255, 255, 0.05)',
+                        drawBorder: false
+                    }
+                },
+                y: {
+                    beginAtZero: true,
+                    ticks: {
+                        color: '#8888aa',
+                        precision: 0,
+                        font: { size: 11 },
+                        callback: function(value) {
+                            if (value >= 10000) {
+                                return (value / 10000).toFixed(1) + '万';
+                            }
+                            return value;
+                        }
+                    },
+                    grid: {
+                        color: 'rgba(255, 255, 255, 0.05)',
+                        drawBorder: false
+                    }
+                }
+            }
+        }
+    });
+}
+
+// 趋势图 - 周期按钮事件
+document.addEventListener('click', function(e) {
+    const periodBtn = e.target.closest('.trend-btn');
+    if (periodBtn) {
+        loadTrendChart(periodBtn.dataset.period);
+        return;
+    }
+
+    const legendBtn = e.target.closest('.trend-legend-btn');
+    if (legendBtn && trendChart) {
+        const series = legendBtn.dataset.series;
+        trendSeriesVisible[series] = !trendSeriesVisible[series];
+        legendBtn.classList.toggle('active', trendSeriesVisible[series]);
+
+        const datasetIndex = series === 'cooked' ? 0 : 1;
+        const meta = trendChart.getDatasetMeta(datasetIndex);
+        meta.hidden = !trendSeriesVisible[series];
+        trendChart.update();
+    }
+});
 
 // ==================== 订单管理 ====================
 let ordersLoader = null;
@@ -1437,14 +1930,12 @@ function renderOrders(orders, append = false) {
     };
 
     const buildOrderHtml = (o, i) => `
-        <div class="order-card ${o.status === 'completed' ? 'order-completed' : ''}" draggable="true" data-index="${i}" data-id="${o.id}"
-             ondragstart="onOrderDragStart(event,${i})"
+        <div class="order-card ${o.status === 'completed' ? 'order-completed' : ''}" data-index="${i}" data-id="${o.id}"
              ondragover="onDragOver(event)"
-             ondrop="onOrderDrop(event,${i})"
-             ondragend="onDragEnd(event)">
+             ondrop="onOrderDrop(event,${i})">
             <div class="order-header">
                 <div class="order-header-left">
-                    <span class="order-drag-handle">⠿</span>
+                    <span class="order-drag-handle" draggable="true" ondragstart="onOrderDragStart(event,${i})" ondragend="onDragEnd(event)">⠿</span>
                     <strong class="order-customer">${o.customer_name}</strong>
                     <span class="order-qty">共 ${fmtQty(o.total_quantity)}</span>
                     <span class="order-payment">${paymentLabel(o.payment_type)}</span>
@@ -1475,7 +1966,7 @@ function renderOrders(orders, append = false) {
                         <thead><tr><th>菜品</th><th>总量</th><th>已交付</th><th>进度</th><th>调整</th></tr></thead>
                         <tbody>
                             ${o.items.map(item => `
-                                <tr>
+                                <tr data-item-id="${item.id}">
                                     <td>${item.dish_name}</td>
                                     <td>${fmtQty(item.quantity)}</td>
                                     <td>${fmtQty(item.delivered_qty)}</td>
@@ -1527,8 +2018,54 @@ function toggleProgressDetail(id) {
 
 async function updateItemDelivery(itemId, value) {
     try {
-        await api(`/api/orders/item/${itemId}/deliver`, {method: 'POST', body: {delivered_qty: parseInt(value)}});
-        loadOrders();
+        const deliveredQty = parseInt(value);
+        await api(`/api/orders/item/${itemId}/deliver`, {method: 'POST', body: {delivered_qty: deliveredQty}});
+
+        // 更新本地数据，不重新加载列表
+        const orders = window._ordersData || [];
+        for (const order of orders) {
+            const item = order.items.find(i => i.id === itemId);
+            if (item) {
+                item.delivered_qty = deliveredQty;
+                item.progress = item.quantity > 0 ? Math.round((deliveredQty / item.quantity) * 100) : 0;
+
+                // 重新计算订单总进度
+                const totalQty = order.items.reduce((sum, i) => sum + i.quantity, 0);
+                const totalDelivered = order.items.reduce((sum, i) => sum + i.delivered_qty, 0);
+                order.progress = totalQty > 0 ? Math.round((totalDelivered / totalQty) * 100) : 0;
+
+                // 更新进度条显示
+                const card = document.querySelector(`.order-card[data-id="${order.id}"]`);
+                if (card) {
+                    const progressFill = card.querySelector('.progress-bar-fill');
+                    const progressText = card.querySelector('.progress-cell span');
+                    if (progressFill) {
+                        progressFill.style.width = `${order.progress}%`;
+                        const color = order.progress >= 100 ? 'var(--neon-cyan)' : order.progress > 0 ? 'var(--neon-pink)' : 'var(--text-light)';
+                        progressFill.style.background = color;
+                    }
+                    if (progressText) {
+                        progressText.textContent = `${order.progress}%`;
+                        progressText.style.color = order.progress >= 100 ? 'var(--neon-cyan)' : order.progress > 0 ? 'var(--neon-pink)' : 'var(--text-light)';
+                    }
+
+                    // 更新详情面板中的已交付数量和进度
+                    const detailPanel = document.getElementById(`progressDetail${order.id}`);
+                    if (detailPanel) {
+                        const row = detailPanel.querySelector(`tr[data-item-id="${itemId}"]`);
+                        if (row) {
+                            const cells = row.querySelectorAll('td');
+                            if (cells.length >= 4) {
+                                cells[2].textContent = fmtQty(deliveredQty);
+                                cells[3].textContent = `${item.progress}%`;
+                                cells[3].style.color = item.progress >= 100 ? 'var(--neon-cyan)' : item.progress > 0 ? 'var(--neon-pink)' : 'var(--text-light)';
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+        }
     } catch (e) {
         toast(e.message, 'error');
     }
@@ -1699,6 +2236,7 @@ function onOrderDrop(e, targetIndex) {
 
 // ==================== 订单统计 ====================
 let orderStatsLoader = null;
+let orderStatsClickHandler = null;
 
 async function loadOrderStats() {
     try {
@@ -1721,6 +2259,21 @@ async function loadOrderStats() {
                 },
                 perPage: 20
             }).init();
+
+            // 使用事件委托处理进度单元格点击（替代内联onclick）
+            const statsContainer = document.getElementById('orderStatsContent');
+            if (orderStatsClickHandler) {
+                statsContainer.removeEventListener('click', orderStatsClickHandler);
+            }
+            orderStatsClickHandler = function(e) {
+                const progressCell = e.target.closest('.progress-cell');
+                if (!progressCell) return;
+                const card = progressCell.closest('.order-card');
+                if (!card) return;
+                const id = card.dataset.id;
+                if (id) toggleProgressDetail(id);
+            };
+            statsContainer.addEventListener('click', orderStatsClickHandler);
         }
 
         // 更新加载器状态
@@ -1746,7 +2299,7 @@ function renderOrderStats(s, orders, append = false) {
         if (ordersContainer) {
             orders.forEach(o => {
                 ordersContainer.insertAdjacentHTML('beforeend', `
-                    <div class="order-card ${o.status === 'completed' ? 'order-completed' : ''}">
+                    <div class="order-card ${o.status === 'completed' ? 'order-completed' : ''}" data-id="${o.id}">
                         <div class="order-header">
                             <div class="order-header-left">
                                 <strong class="order-customer">${o.customer_name}</strong>
@@ -1759,7 +2312,7 @@ function renderOrderStats(s, orders, append = false) {
                                         : '<span class="order-status order-status-pending">⏳ 进行中</span>'}
                             </div>
                             <div class="order-header-right">
-                                <div class="progress-cell" onclick="toggleProgressDetail(${o.id})">
+                                <div class="progress-cell">
                                     <div class="progress-bar-bg">
                                         <div class="progress-bar-fill" style="width:${o.progress}%;background:${progressColor(o.progress)}"></div>
                                     </div>
@@ -1831,7 +2384,7 @@ function renderOrderStats(s, orders, append = false) {
             ${orders.length === 0
                 ? '<div class="empty-state"><div class="icon">📝</div><p>暂无订单</p></div>'
                 : orders.map(o => `
-                    <div class="order-card ${o.status === 'completed' ? 'order-completed' : ''}">
+                    <div class="order-card ${o.status === 'completed' ? 'order-completed' : ''}" data-id="${o.id}">
                         <div class="order-header">
                             <div class="order-header-left">
                                 <strong class="order-customer">${o.customer_name}</strong>
@@ -1844,7 +2397,7 @@ function renderOrderStats(s, orders, append = false) {
                                         : '<span class="order-status order-status-pending">⏳ 进行中</span>'}
                             </div>
                             <div class="order-header-right">
-                                <div class="progress-cell" onclick="toggleProgressDetail(${o.id})">
+                                <div class="progress-cell">
                                     <div class="progress-bar-bg">
                                         <div class="progress-bar-fill" style="width:${o.progress}%;background:${progressColor(o.progress)}"></div>
                                     </div>

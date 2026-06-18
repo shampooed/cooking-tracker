@@ -5,3 +5,4 @@ cryptography==44.0.3
 pillow==11.2.1
 pytesseract==0.3.13
 python-dateutil==2.9.0
+requests==2.32.3

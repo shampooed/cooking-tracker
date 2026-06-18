@@ -6,6 +6,7 @@
     <title>小只因做菜统计</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐤</text></svg>">
     <link rel="stylesheet" href="/static/css/style.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 </head>
 <body>
     <!-- 登录弹窗 -->
@@ -81,6 +82,9 @@
                         </a>
                         <a href="#import" onclick="showPanel('import')" class="nav-item nav-sub" data-panel="import">
                             📄 文本导入
+                        </a>
+                        <a href="#image-import" onclick="showPanel('image-import')" class="nav-item nav-sub" data-panel="image-import">
+                            🖼️ 图片导入
                         </a>
                         <a href="#manage" onclick="showPanel('manage')" class="nav-item nav-sub" data-panel="manage">
                             🧩 菜品管理
@@ -212,6 +216,23 @@
             <div id="panel-dashboard" class="panel">
                 <h2>数据概览</h2>
                 <div id="dashboardSummary" class="stats-detail"></div>
+                <h3 style="margin:20px 0 15px">做菜/卖出趋势</h3>
+                <div class="trend-chart-container">
+                    <div class="trend-controls">
+                        <div class="trend-period-btns">
+                            <button class="trend-btn active" data-period="daily">日</button>
+                            <button class="trend-btn" data-period="weekly">周</button>
+                            <button class="trend-btn" data-period="monthly">月</button>
+                        </div>
+                        <div class="trend-legend-btns">
+                            <button class="trend-legend-btn active" data-series="cooked" style="--btn-color:var(--neon-pink)">🍳 做菜</button>
+                            <button class="trend-legend-btn active" data-series="sold" style="--btn-color:var(--neon-green)">💰 卖出</button>
+                        </div>
+                    </div>
+                    <div class="trend-chart-wrapper">
+                        <canvas id="trendChart"></canvas>
+                    </div>
+                </div>
                 <h3 style="margin:20px 0 15px">各账号菜品库存</h3>
                 <div id="allAccountsStats" class="stats-grid"></div>
             </div>
@@ -292,6 +313,62 @@
                     <div class="toolbar" style="margin-top:15px">
                         <button onclick="confirmImport()" class="btn btn-primary">✅ 确认导入到账号</button>
                         <button onclick="clearImportResults()" class="btn btn-secondary">取消</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 图片导入 -->
+            <div id="panel-image-import" class="panel">
+                <h2>图片导入</h2>
+                <p class="hint">上传游戏仓库截图，系统通过 OCR 自动识别菜品名称和数量</p>
+
+                <div class="import-section">
+                    <div class="toolbar">
+                        <span style="font-size:14px">导入目标账号：</span>
+                        <select id="imageImportAccountSelect" style="padding:8px 12px;border:1px solid var(--border);border-radius:6px;font-size:14px;min-width:150px">
+                            <option value="">-- 请选择账号 --</option>
+                        </select>
+                    </div>
+
+                    <div id="imageUploadZone" class="image-upload-zone" onclick="document.getElementById('imageFileInput').click()">
+                        <input type="file" id="imageFileInput" accept="image/png,image/jpeg,image/jpg,image/bmp,image/gif"
+                               multiple style="display:none" onchange="handleImageSelect(this)">
+                        <div id="imageUploadPlaceholder">
+                            <div style="font-size:48px;margin-bottom:10px">📷</div>
+                            <div style="font-size:16px;color:var(--text);margin-bottom:5px">点击或拖拽上传仓库截图（支持多选）</div>
+                            <div style="font-size:12px;color:var(--text-secondary)">支持 PNG / JPG / BMP / GIF，每张最大 5MB</div>
+                        </div>
+                        <div id="imagePreviewList" class="image-preview-list" style="display:none"></div>
+                    </div>
+
+                    <div class="toolbar" style="margin-top:10px;gap:15px;align-items:center">
+                        <label style="font-size:14px;display:flex;align-items:center;gap:5px">
+                            列数：<input type="number" id="imageCols" value="5" min="1" max="10"
+                                style="width:60px;padding:6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text)">
+                        </label>
+                        <label style="font-size:14px;display:flex;align-items:center;gap:5px">
+                            行数：<input type="number" id="imageRows" value="2" min="1" max="10"
+                                style="width:60px;padding:6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text)">
+                        </label>
+                        <button onclick="parseImageForOCR()" class="btn btn-primary" id="imageParseBtn">🔍 开始识别</button>
+                        <button onclick="clearImageImport()" class="btn btn-secondary">清空</button>
+                    </div>
+                </div>
+
+                <div id="imageImportResults" style="display:none;margin-top:20px">
+                    <h3>识别结果</h3>
+                    <p class="hint" id="imageImportSummary"></p>
+                    <div class="table-container">
+                        <table>
+                            <thead>
+                                <tr><th>菜品名称</th><th>数量</th><th>操作</th></tr>
+                            </thead>
+                            <tbody id="imageImportResultsList"></tbody>
+                        </table>
+                    </div>
+                    <div class="toolbar" style="margin-top:15px">
+                        <button onclick="confirmImageImport()" class="btn btn-primary">✅ 确认导入到账号</button>
+                        <button onclick="clearImageImportResults()" class="btn btn-secondary">取消</button>
                     </div>
                 </div>
             </div>

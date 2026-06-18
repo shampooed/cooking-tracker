@@ -1,14 +1,25 @@
 import re
+import os
+import calendar
 from datetime import datetime, date, timedelta
 from functools import wraps
 from flask import Flask, render_template, request, jsonify, session, redirect
 from sqlalchemy import func
 from config import Config
 from models import db, User, Account, Dish, DishHistory, SoldRecord, CookingRecord, Order, OrderItem
+from ocr_handler import extract_dishes_from_image
 
 app = Flask(__name__)
 app.config.from_object(Config)
 db.init_app(app)
+
+
+# ==================== 错误处理 ====================
+
+@app.errorhandler(413)
+def too_large(_e):
+    """文件上传超限，返回 JSON 而非 HTML"""
+    return jsonify({'error': '图片总大小超过限制（最大 50MB），请减少图片数量或压缩图片'}), 413
 
 
 # ==================== 认证 ====================
@@ -170,15 +181,15 @@ def add_or_update_dish(account_id):
 @login_required
 def batch_update_dishes(account_id):
     """
-    批量更新菜品（用于文本导入确认后）。
+    批量更新菜品（用于文本/图片导入确认后）。
 
-    自动计算做菜记录：
-    - 新菜品 → 只建库存，不记做菜（首次导入不算做菜）
-    - 已有菜品且新数量 > 旧数量 → 差值记为做菜记录
-    - 已有菜品且新数量 <= 旧数量 → 仅更新库存（可能是卖出导致）
+    source 类型：
+    - 'adjust'（文本导入）→ 只记库存调整，不记做菜
+    - 'cooked'（图片导入）→ 差值记为做菜记录
     """
     data = request.json
     dishes_data = data.get('dishes', [])
+    source = data.get('source', 'adjust')
     today = date.today()
     results = []
     cooking_count = 0
@@ -194,28 +205,28 @@ def batch_update_dishes(account_id):
             old_qty = dish.quantity
             dish.quantity = quantity
             change = quantity - old_qty
-
-            # 已有菜品且数量增加 → 差值记为做菜记录
-            if change > 0:
-                cooking = CookingRecord(
-                    account_id=account_id,
-                    dish_name=name,
-                    quantity=change,
-                    cooked_at=today
-                )
-                db.session.add(cooking)
-                cooking_count += 1
         else:
-            # 新菜品 → 只建库存，不记做菜
             dish = Dish(account_id=account_id, name=name, quantity=quantity)
             db.session.add(dish)
             db.session.flush()
             old_qty = 0
             change = quantity
 
+        # 数量增加时记做菜记录（两种导入都不记卖出）
+        if change > 0:
+            cooking = CookingRecord(
+                account_id=account_id,
+                dish_name=name,
+                quantity=change,
+                cooked_at=today
+            )
+            db.session.add(cooking)
+            cooking_count += 1
+
+        # 记录库存变动历史（source 用于区分类型）
         history = DishHistory(
             dish_id=dish.id, old_quantity=old_qty, new_quantity=quantity,
-            change=change, source='import'
+            change=change, source=source
         )
         db.session.add(history)
         results.append(dish.to_dict())
@@ -776,6 +787,111 @@ def get_all_stats():
     return jsonify({'accounts': result, 'last_updated': last_updated})
 
 
+@app.route('/api/stats/trend', methods=['GET'])
+def get_stats_trend():
+    """获取做菜/卖出趋势数据（所有账号汇总）
+
+    参数:
+        period: daily（本月每日）/ weekly（本月按周）/ monthly（本年按月）
+    """
+    period = request.args.get('period', 'daily')
+    today = date.today()
+
+    if period == 'daily':
+        # 本月1号到月末，横坐标显示完整日期，未来日期数据为0
+        month_days = calendar.monthrange(today.year, today.month)[1]
+        month_start = today.replace(day=1)
+        data = []
+        for day in range(1, month_days + 1):
+            d = date(today.year, today.month, day)
+            cooked, sold = 0, 0
+            if d <= today:
+                cooked = db.session.query(func.sum(CookingRecord.quantity)).filter(
+                    CookingRecord.cooked_at == d
+                ).scalar() or 0
+                sold = db.session.query(func.sum(SoldRecord.quantity)).filter(
+                    SoldRecord.sold_at == d
+                ).scalar() or 0
+            data.append({
+                'label': f'{today.month}/{day}',
+                'cooked': int(cooked),
+                'sold': int(sold)
+            })
+
+    elif period == 'weekly':
+        # 本月覆盖的所有周，横坐标显示完整，未来周数据为0
+        data = []
+        month_start = today.replace(day=1)
+        month_days = calendar.monthrange(today.year, today.month)[1]
+        month_end_date = date(today.year, today.month, month_days)
+
+        # 从本月1号所在周的周一开始
+        first_monday = month_start - timedelta(days=month_start.weekday())
+        if first_monday < month_start:
+            first_monday = month_start
+
+        week_start = first_monday
+        while week_start <= month_end_date:
+            week_end = week_start + timedelta(days=6)
+
+            # 只统计本月范围内的数据
+            actual_start = max(week_start, month_start)
+            actual_end = min(week_end, month_end_date)
+
+            cooked, sold = 0, 0
+            if actual_start <= today:
+                query_end = min(actual_end, today)
+                cooked = db.session.query(func.sum(CookingRecord.quantity)).filter(
+                    CookingRecord.cooked_at >= actual_start,
+                    CookingRecord.cooked_at <= query_end
+                ).scalar() or 0
+                sold = db.session.query(func.sum(SoldRecord.quantity)).filter(
+                    SoldRecord.sold_at >= actual_start,
+                    SoldRecord.sold_at <= query_end
+                ).scalar() or 0
+
+            data.append({
+                'label': f'{week_start.strftime("%m/%d")}',
+                'cooked': int(cooked),
+                'sold': int(sold)
+            })
+            week_start += timedelta(weeks=1)
+
+    elif period == 'monthly':
+        # 全年1-12月，横坐标显示完整，未来月数据为0
+        data = []
+        year = today.year
+        for month in range(1, 13):
+            cooked, sold = 0, 0
+            if month <= today.month:
+                month_start = date(year, month, 1)
+                if month == today.month:
+                    month_end = today
+                elif month == 12:
+                    month_end = date(year + 1, 1, 1) - timedelta(days=1)
+                else:
+                    month_end = date(year, month + 1, 1) - timedelta(days=1)
+
+                cooked = db.session.query(func.sum(CookingRecord.quantity)).filter(
+                    CookingRecord.cooked_at >= month_start,
+                    CookingRecord.cooked_at <= month_end
+                ).scalar() or 0
+                sold = db.session.query(func.sum(SoldRecord.quantity)).filter(
+                    SoldRecord.sold_at >= month_start,
+                    SoldRecord.sold_at <= month_end
+                ).scalar() or 0
+
+            data.append({
+                'label': f'{month}月',
+                'cooked': int(cooked),
+                'sold': int(sold)
+            })
+    else:
+        return jsonify({'error': '无效的 period 参数，支持 daily/weekly/monthly'}), 400
+
+    return jsonify({'period': period, 'data': data})
+
+
 @app.route('/api/stats/dishes', methods=['GET'])
 def get_dish_stats():
     """
@@ -1093,6 +1209,93 @@ def parse_dish_text(text: str) -> list[dict]:
         dishes.append({'name': name, 'quantity': quantity})
 
     return dishes
+
+
+@app.route('/api/import/image', methods=['POST'])
+@login_required
+def parse_import_image():
+    """
+    上传仓库截图（支持多张），通过 OCR 识别菜品名称和数量。
+
+    接收 multipart/form-data：
+    - 'images'：一个或多个图片文件
+    - cols（列数，默认5）、rows（行数，默认2）
+    - account_id（可选，用于模糊匹配已有的菜品名称）
+    """
+    files = request.files.getlist('images')
+    if not files or all(not f.filename for f in files):
+        return jsonify({'error': '请上传图片'}), 400
+
+    # 过滤有效文件
+    valid_files = [f for f in files if f.filename]
+    if not valid_files:
+        return jsonify({'error': '请选择图片文件'}), 400
+
+    # 检查文件类型和大小
+    allowed_exts = {'.png', '.jpg', '.jpeg', '.bmp', '.gif'}
+    for file in valid_files:
+        ext = os.path.splitext(file.filename)[1].lower()
+        if ext not in allowed_exts:
+            return jsonify({'error': f'文件 {file.filename} 格式不支持，仅支持 PNG/JPG/BMP/GIF'}), 400
+        file.seek(0, os.SEEK_END)
+        if file.tell() > 20 * 1024 * 1024:
+            return jsonify({'error': f'文件 {file.filename} 大小超过 20MB'}), 400
+        file.seek(0)
+
+    cols = request.form.get('cols', 5, type=int)
+    rows = request.form.get('rows', 2, type=int)
+
+    # 获取当前账号已有的菜品名称列表，用于 OCR 模糊匹配纠正
+    account_id = request.form.get('account_id', type=int)
+    known_dishes = []
+    if account_id:
+        known_dishes = [d.name for d in Dish.query.filter_by(account_id=account_id).all()]
+    else:
+        known_dishes = [d.name for d in Dish.query.all()]
+
+    # 保存临时文件
+    tmp_dir = os.path.join(os.path.dirname(__file__), 'uploads')
+    os.makedirs(tmp_dir, exist_ok=True)
+
+    tmp_paths = []
+    all_dishes = []
+
+    try:
+        for file in valid_files:
+            ext = os.path.splitext(file.filename)[1].lower()
+            tmp_path = os.path.join(tmp_dir, f'tmp_ocr_{datetime.now().strftime("%Y%m%d%H%M%S%f")}{ext}')
+            file.save(tmp_path)
+            tmp_paths.append(tmp_path)
+
+            dishes = extract_dishes_from_image(tmp_path, cols=cols, rows=rows,
+                                               known_dishes=known_dishes)
+            all_dishes.extend(dishes)
+
+        # 去重：相同菜品只保留一个（优先保留数量 > 0 的）
+        merged = {}
+        for d in all_dishes:
+            name = d['name']
+            qty = d.get('quantity', 0)
+            if name not in merged:
+                merged[name] = qty
+            elif qty > 0 and merged[name] == 0:
+                # 之前保留的没数量，现在这个有，替换
+                merged[name] = qty
+
+        result_dishes = [{'name': name, 'quantity': qty} for name, qty in merged.items()]
+
+        return jsonify({
+            'dishes': result_dishes,
+            'count': len(result_dishes),
+            'image_count': len(valid_files)
+        })
+    except Exception as e:
+        return jsonify({'error': f'识别失败: {str(e)}'}), 500
+    finally:
+        # 清理临时文件
+        for path in tmp_paths:
+            if os.path.exists(path):
+                os.remove(path)
 
 
 # ==================== 订单 API ====================
